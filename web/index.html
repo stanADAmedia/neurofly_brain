@@ -44,7 +44,8 @@
   #translate { display:block; }
   #arena { position:fixed; right:16px; bottom:16px; width:min(94vw, 400px); }
   #tour { position:fixed; left:50%; bottom:16px; transform:translateX(-50%); width:min(92vw, 520px); display:none; border-color:rgba(255,209,102,.35); z-index:5; }
-  body.touring #legend, body.touring #hint, body.touring #quick-body, body.memes #quick-body { display:none; }
+  /* the tour speaks in its own panel; the short experiment keeps speaking while it opens the memes block */
+  body.touring #legend, body.touring #hint, body.touring #quick-body { display:none; }
   .q-title { margin:2px 0 4px; font-size:22px; font-weight:650; line-height:1.2; }
   .q-result { font-size:18px; font-weight:600; margin-top:8px; }
   .q-result:empty { display:none; }
@@ -75,6 +76,15 @@
   .tr-action { font-size:20px; font-weight:600; margin:4px 0 8px; min-height:1.3em; }
   #tr-words div { font-size:12px; color:var(--dim); margin:2px 0; }
   #tr-words div.on { color:var(--fg); }
+  #taught .tr-head button { padding:4px 8px; font-size:12px; }
+  .tg-row { font-size:12px; color:var(--fg); margin:3px 0; padding-left:14px; position:relative; }
+  .tg-row::before { content:""; position:absolute; left:0; top:5px; width:7px; height:7px; border-radius:50%; background:var(--acc); }
+  .tg-row.stim::before { background:var(--cyan); }
+  .tg-row.silence::before { background:var(--red); }
+  .tg-row.said::before { background:#8d8b84; }
+  .tg-row.none { color:var(--dim); padding-left:0; }
+  .tg-row.none::before { display:none; }
+  .tg-row em { color:var(--dim); font-style:normal; }
   .link { color:var(--acc); cursor:pointer; text-decoration:underline; }
   #tr-json { font-size:11px; color:var(--dim); white-space:pre-wrap; max-height:180px; overflow:auto; margin:6px 0 0; }
   #legend { position:fixed; left:50%; bottom:40px; transform:translateX(-50%); display:flex; flex-wrap:wrap; justify-content:center; gap:3px 12px; max-width:560px; color:var(--dim); font-size:12px; display:grid; grid-template-columns:auto auto; gap:2px 8px; align-items:center; }
@@ -111,10 +121,28 @@
       </div>
     </div>
     <div class="modes more">
-      <button id="tour-start" class="accent">Разобрать, как это работает</button>
-      <button id="memes-toggle" class="accent">Тот же сигнал, другой смысл</button>
+      <button id="tour-start" class="accent">Разобрать, как её учат</button>
+      <button id="memes-toggle" class="accent">Тот же сигнал, другой мем</button>
     </div>
     <div class="caption" style="margin-top:8px">Щёлкните по любой точке мозга, чтобы узнать, что это за нейрон.</div>
+  </div>
+  <div class="panel" id="taught">
+    <div class="tr-head">
+      <b>Чему мы её научили</b>
+      <span class="caption" id="tg-sum" style="flex:1"></span>
+      <button id="tg-reveal" title="показать или спрятать связи, которых в настоящем мозге нет">Спрятать добавленное</button>
+    </div>
+    <div class="tr-cols">
+      <div>
+        <div class="caption">в самом мозге</div>
+        <div id="tg-real"></div>
+      </div>
+      <div>
+        <div class="caption">только словами, поверх ролика</div>
+        <div id="tg-said"></div>
+      </div>
+    </div>
+    <div class="caption" id="tg-note">В этой модели нет пластичности: сама муха не учится ничему. Всё, что она «умеет», добавлено здесь и исчезнет, когда вы отойдёте от экрана.</div>
   </div>
   <div class="panel" id="memes" style="display:none">
       <div id="translate">
@@ -132,7 +160,7 @@
             <div id="tr-words"></div>
           </div>
         </div>
-        <div class="caption" id="tr-note">Так сделаны ролики «муха играет в шахматы» и «муха готовит шаурму». Левый столбец меняет только мозг, правый — двенадцать строк, которые автор пишет сам: <span id="tr-edit" class="link">посмотреть</span>.</div>
+        <div class="caption" id="tr-note">Так сделаны ролики «муха играет в шахматы» и «муха готовит шаурму». Левый столбец меняет только мозг, правый — <span id="tr-count">несколько строк</span>, которые автор пишет сам: <span id="tr-edit" class="link">посмотреть</span>.</div>
         <pre id="tr-json" style="display:none"></pre>
       </div>
   </div>

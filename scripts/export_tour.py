@@ -10,7 +10,7 @@ tour = json.loads((root / "web" / "tour.json").read_text(encoding="utf-8"))
 out = ["# Экскурсия NeuroFly: тексты", "",
        "Все тексты экскурсии в порядке показа. Источник: `web/tour.json`; этот файл собирается",
        "командой `python scripts/export_tour.py`, править нужно JSON.", ""]
-MOVES = {"proboscis": "хоботок", "forward": "шаг вперёд", "backward": "шаг назад"}
+MOVES = {"proboscis": "хоботок", "forward": "шаг вперёд", "backward": "шаг назад", "jump": "прыжок"}
 
 
 def step_lines(n, st):

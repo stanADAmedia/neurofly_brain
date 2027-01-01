@@ -11,11 +11,13 @@ Protocol (WebSocket):
 
 client -> server, JSON text::
 
-    {"cmd": "activate",   "idx": [..], "rate": 100, "expand": "type"|null}
+    {"cmd": "activate",   "idx": [..], "rate": 100, "expand": "type"|null,
+                          "label": "Сахар"}    # label: write it into the teaching log
     {"cmd": "deactivate", "idx": [..]}          # no idx: all
-    {"cmd": "silence",    "idx": [..], "expand": ...}
+    {"cmd": "silence",    "idx": [..], "expand": ..., "label": ...}
     {"cmd": "unsilence",  "idx": [..]}          # no idx: all
-    {"cmd": "connect",    "pre": i, "post": j, "n": 10, "sign": 1}
+    {"cmd": "connect",    "pre": i, "post": j, "n": 10, "sign": 1,
+                          "from": "вкус", "to": "DNp09"}   # names for the log
     {"cmd": "disconnect", "pre": i, "post": j}  # both optional
     {"cmd": "reset"} | {"cmd": "clear"} | {"cmd": "pause"} | {"cmd": "play"}
     {"cmd": "speed", "value": 1.0}              # target bio-s per wall-s
@@ -28,7 +30,8 @@ server -> client:
   window_ms, uint32 n`` followed by ``n`` ``uint32`` indices of the neurons
   that spiked (a neuron appears once per spike);
 * JSON text ``{"type": "status", ...}`` twice a second with the current
-  manipulations, rates and timing, and ``{"type": "info", ...}`` /
+  manipulations, rates, timing and ``taught`` (the log of everything this
+  visitor really changed in the brain), and ``{"type": "info", ...}`` /
   ``{"type": "type", ...}`` as replies.
 """
 
@@ -56,49 +59,76 @@ from .synapses import SynapseIndex
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 MAX_PAIRS_PER_CONNECT = 4000   # a type-to-type connection between two big types is sampled down to this
+NEURONS = ("нейрон", "нейрона", "нейронов")
+PAIRS = ("пара", "пары", "пар")
 
 
 # ------------------------------------------------------------------ presets
+# Declarative specifications, so that the screen's texts (web/tour.json,
+# web/vocab.json) can be checked against these keys without loading the brain.
+# ``named`` takes a set from neurofly.neurons, ``cell_type`` a type from the
+# atlas; ``limit`` keeps only the first N members of a type.
+PRESET_SPECS = [
+    {"key": "sugar", "label": "Дать сахар", "hint": "21 вкусовой нейрон на лапке; муха вытягивает хоботок", "named": "sugar", "rate": 200},
+    {"key": "looming", "label": "Показать тень", "hint": "40 нейронов LPLC2: тень закрывает часть поля зрения, дальше настоящий путь до гигантского волокна", "cell_type": "LPLC2", "limit": 40, "rate": 60},
+    {"key": "p9", "label": "Идти вперёд", "hint": "DNp09: нисходящие нейроны, команда ходьбы", "named": "p9", "rate": 100},
+    {"key": "MDN", "label": "Пятиться", "hint": "MDN: нисходящие нейроны заднего хода", "cell_type": "MDN", "rate": 100},
+    {"key": "DNa02", "label": "Повернуть", "hint": "DNa02 слева: нисходящий нейрон поворота одной стороны", "cell_type": "DNa02", "side": "left", "rate": 100},
+    {"key": "DNp01", "label": "Испугать", "hint": "гигантское волокно напрямую: рефлекс прыжка без глаз", "cell_type": "DNp01", "rate": 100},
+]
+
+CHANNEL_SPECS = [
+    {"key": "sugar", "label": "вкусовые нейроны сахара", "role": "вход", "named": "sugar", "ref": 200},
+    {"key": "looming", "label": "LPLC2, приближение тени", "role": "вход", "cell_type": "LPLC2", "limit": 40, "ref": 60},
+    {"key": "mn9", "label": "MN9, мотонейрон хоботка", "role": "выход", "named": "mn9", "ref": 90},
+    {"key": "p9", "label": "DNp09, команда «вперёд»", "role": "выход", "named": "p9", "ref": 100},
+    {"key": "mdn", "label": "MDN, задний ход", "role": "выход", "cell_type": "MDN", "ref": 100},
+    {"key": "dna02_l", "label": "DNa02 слева, поворот", "role": "выход", "cell_type": "DNa02", "side": "left", "ref": 100},
+    {"key": "dna02_r", "label": "DNa02 справа, поворот", "role": "выход", "cell_type": "DNa02", "side": "right", "ref": 100},
+    {"key": "gf", "label": "DNp01, гигантское волокно, прыжок", "role": "выход", "cell_type": "DNp01", "ref": 100},
+]
+
+
+def plural(n: int, forms: tuple[str, str, str]) -> str:
+    """``n`` with the Russian form that agrees with it: 1 нейрон, 2 нейрона, 5 нейронов."""
+    n = abs(int(n))
+    if n % 10 == 1 and n % 100 != 11:
+        form = forms[0]
+    elif 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
+        form = forms[1]
+    else:
+        form = forms[2]
+    return f"{n} {form}"
+
+
+def _members(spec: dict, brain: FlyBrain, atlas: Atlas) -> list[int]:
+    """Neuron indices of one specification, [] when the atlas lacks the type."""
+    if "named" in spec:
+        return [int(i) for i in brain.index(N.named(spec["named"], brain.release))]
+    found = atlas.by_type(spec["cell_type"], spec.get("side"))
+    if "limit" in spec:
+        found = found[: spec["limit"]]
+    return [int(i) for i in found]
+
+
+def _build(specs: list[dict], brain: FlyBrain, atlas: Atlas) -> list[dict]:
+    out = []
+    for spec in specs:
+        idx = _members(spec, brain, atlas)
+        if not idx:
+            continue
+        out.append({k: v for k, v in spec.items() if k not in ("named", "cell_type", "side", "limit")} | {"idx": idx})
+    return out
+
+
 def build_presets(brain: FlyBrain, atlas: Atlas) -> list[dict]:
     """Named neuron groups shown as buttons on the screen."""
-    def idx(ids):
-        return [int(i) for i in brain.index(ids)]
-
-    presets = [
-        {"key": "sugar", "label": "Дать сахар", "hint": "21 вкусовой нейрон на лапке; муха вытягивает хоботок", "idx": idx(N.named("sugar", brain.release)), "rate": 200},
-        {"key": "p9", "label": "Идти вперёд", "hint": "DNp09: нисходящие нейроны, команда ходьбы", "idx": idx(N.P9), "rate": 100},
-    ]
-    for key, label, hint, rate, side in [
-        ("MDN", "Пятиться", "MDN: нисходящие нейроны заднего хода", 100, None),
-        ("DNa02", "Повернуть", "DNa02 слева: нисходящий нейрон поворота одной стороны", 100, "left"),
-        ("DNp01", "Испугать", "гигантское волокно: рефлекс прыжка от угрозы", 100, None),
-    ]:
-        members = atlas.by_type(key, side)
-        if members.size:
-            presets.append({"key": key, "label": label, "hint": hint, "idx": [int(i) for i in members], "rate": rate})
-    return presets
+    return _build(PRESET_SPECS, brain, atlas)
 
 
 def build_channels(brain: FlyBrain, atlas: Atlas) -> list[dict]:
     """Named readouts of the brain: groups whose firing rate the screen reports honestly."""
-    def idx(ids):
-        return [int(i) for i in brain.index(ids)]
-
-    ch = [
-        {"key": "sugar", "label": "вкусовые нейроны сахара", "role": "вход", "idx": idx(N.named("sugar", brain.release)), "ref": 200},
-        {"key": "mn9", "label": "MN9, мотонейрон хоботка", "role": "выход", "idx": idx([N.MN9]), "ref": 90},
-        {"key": "p9", "label": "DNp09, команда «вперёд»", "role": "выход", "idx": idx(N.P9), "ref": 100},
-    ]
-    for key, label, ct, side, ref in [
-        ("mdn", "MDN, задний ход", "MDN", None, 100),
-        ("dna02_l", "DNa02 слева, поворот", "DNa02", "left", 100),
-        ("dna02_r", "DNa02 справа, поворот", "DNa02", "right", 100),
-        ("gf", "DNp01, гигантское волокно, прыжок", "DNp01", None, 100),
-    ]:
-        members = atlas.by_type(ct, side)
-        if members.size:
-            ch.append({"key": key, "label": label, "role": "выход", "idx": [int(i) for i in members], "ref": ref})
-    return ch
+    return _build(CHANNEL_SPECS, brain, atlas)
 
 
 # --------------------------------------------------------------- simulation
@@ -112,6 +142,10 @@ class Simulation(threading.Thread):
         # a visitor's activation fades after hold_s wall seconds, like a hand lifted from a button
         self.hold_s = hold_s
         self.expires: dict[int, float] = {}   # stimulated neuron -> wall time it switches off
+        # "what we taught her": every real change this visitor made to the brain,
+        # in order. The words a meme puts on top are not here: they change nothing
+        # in the brain and the screen keeps them in its own column.
+        self.taught: list[dict] = []
         self.window_ms = window_ms
         self.commands: Queue = Queue()
         self.frames: Queue = Queue(maxsize=64)
@@ -235,6 +269,19 @@ class Simulation(threading.Thread):
         """Nothing is inherited: the next visitor gets the brain as it came from the data (lock held)."""
         self.brain.clear()
         self.expires.clear()
+        self.taught.clear()
+
+    MAX_TAUGHT = 40
+
+    def _log(self, kind: str, text: str) -> None:
+        """Note one real change to the brain (lock held). Repeats are counted, not repeated."""
+        last = self.taught[-1] if self.taught else None
+        if last is not None and last["kind"] == kind and last["text"] == text:
+            last["times"] += 1
+            last["at"] = time.time()
+            return
+        self.taught.append({"kind": kind, "text": text, "times": 1, "at": time.time()})
+        del self.taught[: max(0, len(self.taught) - self.MAX_TAUGHT)]
 
     def _attract_tick(self) -> None:
         """Called every window from the simulation thread (lock held)."""
@@ -310,6 +357,8 @@ class Simulation(threading.Thread):
                 rate = float(cmd.get("rate", 100))
                 b.activate(idx, rate)
                 self._hold(idx, cmd.get("hold"))
+                if cmd.get("label"):
+                    self._log("stim", f"{cmd['label']}: {plural(len(idx), NEURONS)} на {rate:g} Гц")
                 return {"type": "ack", "cmd": c, "n": len(idx)}
             if c == "deactivate":
                 idx = cmd.get("idx")
@@ -323,6 +372,7 @@ class Simulation(threading.Thread):
             elif c == "silence":
                 idx = self._expand(cmd.get("idx", []), cmd.get("expand"))
                 b.silence(idx)
+                self._log("silence", f"{cmd.get('label') or 'выключено'}: {plural(len(idx), NEURONS)}")
                 return {"type": "ack", "cmd": c, "n": len(idx)}
             elif c == "unsilence":
                 idx = cmd.get("idx")
@@ -339,10 +389,15 @@ class Simulation(threading.Thread):
                 pairs = self._pair_groups(pres, posts, MAX_PAIRS_PER_CONNECT)
                 for i, j in pairs:
                     b.connect(i, j, n_syn, sign)
+                if cmd.get("from") and cmd.get("to"):
+                    kind = "связь" if sign > 0 else "тормозная связь"
+                    self._log("connect", f"{kind} {cmd['from']} → {cmd['to']}: {plural(len(pairs), PAIRS)} по {n_syn:g} синапсов")
                 return {"type": "ack", "cmd": c, "n": len(pairs)}
             elif c == "disconnect":
                 pre, post = cmd.get("pre"), cmd.get("post")
                 b.disconnect(None if pre is None else int(pre), None if post is None else int(post))
+                if pre is None and post is None:
+                    self._log("disconnect", "все ваши связи убраны")
             elif c == "reset":
                 b.reset()
             elif c == "clear":
@@ -424,6 +479,7 @@ class Simulation(threading.Thread):
                 "extra": [[int(pre), int(p), float(w)] for pre, (posts, ws) in b.extra.items() for p, w in zip(posts, ws)][:5000],
                 "n_extra": b.n_extra(),
                 "channels": self.channel_rates(),
+                "taught": list(self.taught),
                 "attract": self.attract_current["label"] if self.attract_current else None,
                 "idle": self.idle,
                 "awake": int(b.n_awake) if b.fast else -1,
