@@ -232,6 +232,7 @@ def _bare_sim(brain, hold_s=20.0, idle_s=45.0):
     sim.brain, sim.hold_s, sim.expires, sim.lock = brain, hold_s, {}, threading.Lock()
     sim.idle, sim.idle_s, sim.last_activity = False, idle_s, time.time()
     sim.attract_enabled, sim.presets, sim.attract_current, sim._attract_since = False, [], None, 0.0
+    sim.taught = []
     return sim
 
 
@@ -297,3 +298,76 @@ def test_start_panel_and_neurofly_routes():
     assert root.status_code == 200 and "Интерактивные медиа и цифровые индустрии" in root.body.decode()
     assert fly.status_code == 200 and b"app.js" in fly.body and b'<base href="/">' in fly.body
     assert get("/panel/neurofly.jpg").status_code == 200
+
+
+def test_the_teaching_log_holds_only_real_changes():
+    """«Чему мы её научили»: the log lists changes to the brain, counts repeats, and goes with the visitor."""
+    b = make()
+    sim = _bare_sim(b)
+    sim._apply({"cmd": "activate", "idx": [1], "rate": 200, "label": "Сахар"})
+    sim._apply({"cmd": "activate", "idx": [1], "rate": 200, "label": "Сахар"})
+    sim._apply({"cmd": "connect", "pre": 0, "post": 2, "pres": [0], "posts": [2], "n": 30, "sign": 1,
+                "from": "вкус", "to": "DNp09"})
+    kinds = [e["kind"] for e in sim.taught]
+    assert kinds == ["stim", "connect"]
+    assert sim.taught[0]["times"] == 2                      # the same act twice is one line
+    assert "1 нейрон на 200 Гц" in sim.taught[0]["text"]
+    assert "вкус → DNp09" in sim.taught[1]["text"] and "1 пара" in sim.taught[1]["text"]
+
+    sim._apply({"cmd": "activate", "idx": [2], "rate": 100})  # no label: the screen asked for no line
+    assert len(sim.taught) == 2
+
+    sim.last_activity -= 60                                  # the visitor left
+    sim._attract_tick()
+    assert sim.taught == [] and b.n_extra() == 0
+
+
+def test_russian_plurals_of_the_log():
+    from neurofly.server import NEURONS, plural
+
+    assert [plural(n, NEURONS) for n in (1, 2, 5, 11, 21, 42)] == [
+        "1 нейрон", "2 нейрона", "5 нейронов", "11 нейронов", "21 нейрон", "42 нейрона"]
+
+
+def _web_json(name):
+    import json
+    from pathlib import Path
+
+    return json.loads((Path(__file__).resolve().parents[1] / "web" / name).read_text(encoding="utf-8"))
+
+
+def test_the_screen_texts_only_name_groups_the_server_builds():
+    """web/tour.json drives the brain by preset key: a typo there is a dead button in the gallery."""
+    from neurofly.server import CHANNEL_SPECS, PRESET_SPECS
+
+    tour = _web_json("tour.json")
+    keys = {p["key"] for p in PRESET_SPECS}
+    # focus and lines only fly the camera, so the screen also accepts a channel there
+    focusable = keys | {c["key"] for c in CHANNEL_SPECS}
+    steps = list(tour["quick"]) + [st for part in tour["parts"] for st in part["steps"]]
+    assert steps
+    moves = {"proboscis", "forward", "backward", "jump"}
+    known_ops = {"scenario", "connect", "disconnect", "clear", "wait", "info", "overlays", "extra", "memes", "vocab", "json"}
+    for st in steps:
+        for op in list(st.get("ops", [])) + list(st.get("before", [])):
+            assert op[0] in known_ops, op
+            if op[0] == "scenario":
+                assert op[1] in keys, op
+            if op[0] == "connect":
+                assert op[1] in keys and op[2] in keys, op
+        for key in ("focus", "lines"):
+            if key in st:
+                assert st[key] in focusable, st[key]
+        assert set(st.get("expect", ())) <= moves, st.get("expect")
+
+
+def test_every_meme_dictionary_covers_every_channel():
+    """The right column of the memes block must have a word for each channel of the left one."""
+    from neurofly.server import CHANNEL_SPECS
+
+    vocab = _web_json("vocab.json")
+    memes = set(vocab["idle"])
+    assert memes and set(vocab["videos"]) == memes
+    assert set(vocab["words"]) == {c["key"] for c in CHANNEL_SPECS}
+    for key, words in vocab["words"].items():
+        assert set(words) == memes, key

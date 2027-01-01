@@ -22,7 +22,15 @@ const state = {
   meta: null, n: 0, pos: null, cls: null,
   act: null, flag: null, mode: 'look', scope: 'type',
   selected: null, pendingPre: null, status: null, ws: null, lastFrameWall: 0, linkGroups: true,
+  showExtra: true,   // the viewer's own connections are drawn; the tour hides them for one step
 };
+
+// Short names of the neuron groups, for the teaching log ("связь вкус → DNp09").
+const GROUP_NAMES = {
+  sugar: 'вкус', looming: 'тень', mn9: 'MN9', p9: 'DNp09', MDN: 'MDN', mdn: 'MDN',
+  DNa02: 'DNa02', dna02_l: 'DNa02 слева', dna02_r: 'DNa02 справа', DNp01: 'DNp01', gf: 'DNp01',
+};
+const groupName = (key) => GROUP_NAMES[key] || key;
 
 // ------------------------------------------------------------------ scene
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -190,6 +198,7 @@ function showSynapses(info) {
 }
 
 function drawExtra(list) {
+  if (!state.showExtra) list = [];   // "second nature": the added wiring is there, just not drawn
   const segs = new Float32Array(list.length * 6), col = new Float32Array(list.length * 6);
   list.forEach(([a, b, w], k) => {
     segs.set([state.pos[3 * a], state.pos[3 * a + 1], state.pos[3 * a + 2], state.pos[3 * b], state.pos[3 * b + 1], state.pos[3 * b + 2]], 6 * k);
@@ -229,7 +238,7 @@ const contactCache = new Map();
 const MAX_CONTACT_DOTS = 80;
 async function drawContacts(list) {
   // one bright dot where each hand-made synapse sits (first MAX_CONTACT_DOTS of them)
-  const shown = list.slice(0, MAX_CONTACT_DOTS);
+  const shown = state.showExtra ? list.slice(0, MAX_CONTACT_DOTS) : [];
   const missing = shown.map(([a, b]) => `${a}-${b}`).filter((k) => !contactCache.has(k));
   if (missing.length) {
     try {
@@ -306,7 +315,7 @@ function onStatus(s) {
     points.geometry.attributes.flag.needsUpdate = true;
   }
   drawExtra(s.extra); drawContacts(s.extra);
-  renderTranslation();
+  renderTranslation(); renderTaught();
   $('#n-stim').textContent = s.n_stim; $('#n-sil').textContent = s.n_silenced; $('#n-extra').textContent = s.n_extra;
   $('#rate').textContent = Math.round(s.spikes_per_s); $('#active').textContent = s.active;
   $('#speed').textContent = s.paused ? 'пауза' : `${s.realtime.toFixed(2)}× реального` + (s.speed < 0.999 ? ` (задано 1/${Math.round(1 / s.speed)})` : '') + (s.awake >= 0 ? ` · не спят ${s.awake}` : '');
@@ -341,7 +350,7 @@ function onInfo(info) {
 const arena = new FlyArena(document.querySelector('#fly'));
 
 // ---------------------------------------------- stage: fly or meme video
-const FLY_WORDS = { sugar: 'пробует лапкой', mn9: 'вытягивает хоботок', p9: 'идёт вперёд', mdn: 'пятится', dna02_l: 'поворачивает влево', dna02_r: 'поворачивает вправо', gf: 'прыгает' };
+const FLY_WORDS = { sugar: 'пробует лапкой', looming: 'видит тень', mn9: 'вытягивает хоботок', p9: 'идёт вперёд', mdn: 'пятится', dna02_l: 'поворачивает влево', dna02_r: 'поворачивает вправо', gf: 'прыгает' };
 const stage = { clip: null, fallback: false, warned: new Set() };
 function videoFor(name, key) {
   const v = tr.vocab && tr.vocab.videos && tr.vocab.videos[name];
@@ -414,11 +423,11 @@ async function loadTour() {
 }
 function scenario(key, on) {
   const p = state.meta.presets.find((q) => q.key === key); if (!p) return;
-  send({ cmd: on ? 'activate' : 'deactivate', idx: p.idx, rate: p.rate, hold: 0 });
+  send({ cmd: on ? 'activate' : 'deactivate', idx: p.idx, rate: p.rate, hold: 0, label: p.label });
 }
 function connectGroups(fromKey, toKey) {
   const a = presetIdx(fromKey), b = presetIdx(toKey); if (!a.length || !b.length) return;
-  send({ cmd: 'connect', pre: a[0], post: b[0], pres: a, posts: b, n: 30, sign: 1 });
+  send({ cmd: 'connect', pre: a[0], post: b[0], pres: a, posts: b, n: 30, sign: 1, from: groupName(fromKey), to: groupName(toKey) });
 }
 async function runOps(ops) {
   for (const op of ops || []) {
@@ -437,7 +446,8 @@ async function runOps(ops) {
       setLines(synLines, new Float32Array(0), new Float32Array(0));
       setLines(skeletonLines, new Float32Array(0), new Float32Array(0));
       setSynPoints(new Float32Array(0), new Float32Array(0));
-    } else if (name === 'memes') { setMemes(!!x); }
+    } else if (name === 'extra') { setExtraVisible(!!x); }
+    else if (name === 'memes') { setMemes(!!x); }
     else if (name === 'vocab') { if (x === FLY_TAB) setMemes(false); else { if ($('#memes').style.display === 'none') setMemes(true); setVocab(x); } }
     else if (name === 'json') { $('#tr-json').style.display = x ? 'block' : 'none'; }
   }
@@ -446,13 +456,16 @@ async function runOps(ops) {
 // ---------------------------------------------------- what the fly did
 // The result of a step is read from the output channels that move the fly
 // (BODY_RULES in fly.js), never assumed after a pause.
-const MOVES = [['proboscis', 'хоботок'], ['forward', 'шаг вперёд'], ['backward', 'шаг назад']];
+const MOVES = [['proboscis', 'хоботок'], ['forward', 'шаг вперёд'], ['backward', 'шаг назад'], ['jump', 'прыжок']];
 const SEEN = 0.3;          // share of the channel's reference rate that counts as a movement
 const SETTLE_MS = 1500;    // channel rates are one-second means; the response settles in about 1.3 s
 const GIVE_UP_MS = 4000;
+// How high a channel must fire to count as this movement: a share of its
+// reference rate, or, for the jump, the threshold that actually fires it.
+const moveFloor = (k) => (BODY_RULES[k].ref ? BODY_RULES[k].ref * SEEN : BODY_RULES[k].threshold);
 function movesNow() {
   const r = state.rates || {};
-  return MOVES.map(([k]) => k).filter((k) => (r[BODY_RULES[k].channel] || 0) / BODY_RULES[k].ref >= SEEN);
+  return MOVES.map(([k]) => k).filter((k) => (r[BODY_RULES[k].channel] || 0) >= moveFloor(k));
 }
 const sameSet = (a, b) => a.length === b.length && a.every((k) => b.includes(k));
 function readout(expect) {
@@ -551,7 +564,7 @@ const tour = new Guide('tour', {
     $('#tour').style.display = 'none'; $('#tour-start').classList.remove('on'); document.body.classList.remove('touring');
     if (!quiet) send({ cmd: 'clear' });
     camGoal.active = false;
-    runOps([['overlays', 'clear'], ['json', false], ['vocab', 'Муха'], ['memes', false]]);
+    runOps([['overlays', 'clear'], ['json', false], ['vocab', 'Муха'], ['memes', false], ['extra', true]]);
     selectMarker.visible = false;
   },
 });
@@ -571,7 +584,11 @@ $('#tour-close').onclick = () => tour.stop();
 const quick = new Guide('q', {
   chain: true,
   beforeAct() { if (tour.i >= 0) tour.stop(); controls.autoRotate = false; },
-  onEnd() { send({ cmd: 'clear' }); showQuick(); },
+  onEnd() {   // back to the screen a new visitor finds: clean brain, the fly, nothing hidden
+    send({ cmd: 'clear' });
+    runOps([['extra', true], ['vocab', FLY_TAB], ['memes', false], ['overlays', 'clear'], ['json', false]]);
+    showQuick();
+  },
 });
 function showQuick() { if (QUICK.length) quick.show(QUICK); }
 
@@ -590,7 +607,7 @@ const FLY_TAB = 'Муха';
 function setVocab(name) {
   tr.vocabName = name;
   for (const o of document.querySelectorAll('#tr-vocab button')) o.classList.toggle('on', o.dataset.v === name);
-  setStage(); renderTranslation();
+  setStage(); renderTranslation(); renderTaught();
 }
 async function loadVocab() {
   try { tr.vocab = await (await fetch('/vocab.json')).json(); } catch (e) { tr.vocab = null; }
@@ -599,6 +616,8 @@ async function loadVocab() {
   $('#tr-vocab').innerHTML = names.map((n) => `<button data-v="${n}" class="${n === tr.vocabName ? 'on' : ''}">${n}</button>`).join('');
   for (const b of document.querySelectorAll('#tr-vocab button')) b.onclick = () => setVocab(b.dataset.v);
   $('#tr-json').textContent = JSON.stringify(Object.fromEntries(Object.entries(tr.vocab.words).map(([k, v]) => [k, v[tr.vocabName]])), null, 1);
+  const n = Object.keys(tr.vocab.words).length;
+  $('#tr-count').textContent = `${n} ${n % 10 === 1 && n % 100 !== 11 ? 'строка' : (n % 10 >= 2 && n % 10 <= 4 && !(n % 100 >= 12 && n % 100 <= 14)) ? 'строки' : 'строк'}`;
 }
 function renderTranslation() {
   if (!tr.open || !state.status || !state.meta) return;
@@ -627,6 +646,40 @@ function renderTranslation() {
   updateStage(best, action);
 }
 
+// ------------------------------------------- what we taught her, honestly
+// Left column: every real change to the brain, as the server logged it.
+// Right column: the words a meme puts on top, which change nothing at all.
+function setExtraVisible(on) {
+  state.showExtra = !!on;
+  $('#tg-reveal').textContent = on ? 'Спрятать добавленное' : 'Показать добавленное';
+  $('#tg-reveal').classList.toggle('on', !on);
+  if (state.status) { drawExtra(state.status.extra); drawContacts(state.status.extra); }
+}
+$('#tg-reveal').onclick = () => setExtraVisible(!state.showExtra);
+
+function renderTaught() {
+  const s = state.status;
+  if (!s) return;
+  const log = s.taught || [];
+  $('#tg-sum').textContent = s.n_extra
+    ? `ваших связей в мозге: ${s.n_extra}`
+    : 'мозг пока такой, каким его сняли с настоящей мухи';
+  $('#tg-real').innerHTML = log.length
+    ? log.slice(-5).map((e) => `<div class="tg-row ${e.kind}">${e.text}${e.times > 1 ? ` <em>· ${e.times} раза</em>` : ''}</div>`).join('')
+    : '<div class="tg-row none">Ничего. Все 139 тысяч нейронов соединены так, как в настоящем мозге.</div>';
+  const said = [];
+  if (tr.vocabName === FLY_TAB) {
+    said.push('<div class="tg-row none">Пока ничего: справа сама муха, а не ролик.</div>');
+  } else {
+    const words = (tr.vocab && tr.vocab.words) || {};
+    const n = Object.keys(words).filter((k) => words[k] && words[k][tr.vocabName]).length;
+    said.push(`<div class="tg-row said">словарь «${tr.vocabName}»: ${n} строк</div>`);
+    said.push(`<div class="tg-row said">подпись сейчас: «${$('#tr-action').textContent}»</div>`);
+    said.push('<div class="tg-row none">В мозге от этих слов не меняется ничего.</div>');
+  }
+  $('#tg-said').innerHTML = said.join('');
+}
+
 // ----------------------------------------------------------------- UI
 function setStatus(t) { $('#status').textContent = t; }
 tr.open = true;
@@ -645,6 +698,7 @@ function resetView() {
   setLines(skeletonLines, new Float32Array(0), new Float32Array(0));
   setSynPoints(new Float32Array(0), new Float32Array(0));
   setMemes(false);
+  setExtraVisible(true);
   $('#info').style.display = 'none'; selectMarker.visible = false; state.selected = null;
   frameCamera(); controls.autoRotate = true;
 }
@@ -662,7 +716,7 @@ function buildPresets() {
     b.onclick = () => {
       if (p.rate > 0) {
         const on = b.classList.contains('stim');
-        send({ cmd: on ? 'deactivate' : 'activate', idx: p.idx, rate: p.rate });
+        send({ cmd: on ? 'deactivate' : 'activate', idx: p.idx, rate: p.rate, label: p.label });
         b.classList.toggle('stim', !on);   // immediate feedback; the next status confirms
       }
       select(p.idx[0]);
